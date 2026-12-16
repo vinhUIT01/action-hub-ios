@@ -8,8 +8,18 @@ jobs:
     runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
-      - name: Install XcodeGen and ldid
-        run: brew install xcodegen ldid
+      - name: Install XcodeGen and ldid (prebuilt, no brew)
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/xcodegen.zip https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+          unzip -q /tmp/xcodegen.zip -d /tmp
+          sudo cp -R /tmp/xcodegen/bin/xcodegen /usr/local/bin/xcodegen
+          sudo mkdir -p /usr/local/share
+          sudo cp -R /tmp/xcodegen/share/xcodegen /usr/local/share/xcodegen
+          curl -fsSL -o /tmp/ldid https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_x86_64
+          sudo install -m 0755 /tmp/ldid /usr/local/bin/ldid
+          xcodegen --version
+          ldid 2>&1 | head -1 || true
       - name: Generate project
         run: xcodegen generate
       - name: Build unsigned app
