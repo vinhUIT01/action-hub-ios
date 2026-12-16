@@ -47,6 +47,7 @@ final class HubClient: NSObject, ObservableObject {
     }
 
     override init() {
+        ConfigStore.restoreIfNeeded()
         super.init()
         session = URLSession(configuration: .default, delegate: self, delegateQueue: nil)
     }
@@ -58,6 +59,7 @@ final class HubClient: NSObject, ObservableObject {
     }
 
     func restart() {
+        ConfigStore.backup(hubURL: hubURL, deviceName: deviceName, token: Keychain.load())
         task?.cancel(with: .goingAway, reason: nil)
         backoff = 1
         connect()
