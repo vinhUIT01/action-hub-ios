@@ -29,7 +29,7 @@ struct ContentView: View {
                         .autocapitalization(.none).disableAutocorrection(true)
                         .keyboardType(.URL)
                     TextField("Tên thiết bị", text: $deviceName)
-                    SecureField(saved ? "Đã lưu APP_TOKEN — để trống nếu không đổi"
+                    SecureField(saved ? "Đã lưu APP_TOKEN (\((Keychain.load() ?? "").trimmingCharacters(in: .whitespacesAndNewlines).count) ký tự)"
                                       : "APP_TOKEN (64 ký tự A-Z a-z 0-9 - _)", text: $token)
                     Button("Lưu cấu hình") {
                         hub.hubURL = hubURL.trimmingCharacters(in: .whitespacesAndNewlines)
