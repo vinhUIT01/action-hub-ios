@@ -96,7 +96,8 @@ final class HubClient: NSObject, ObservableObject {
         t.receive { [weak self] result in
             guard let self else { return }
             switch result {
-            case .failure:
+            case .failure(let e):
+                DispatchQueue.main.async { self.status = "Lỗi: \(e.localizedDescription)" }
                 self.scheduleReconnect()
             case .success(let msg):
                 if case .string(let text) = msg { self.handle(text) }
