@@ -1,0 +1,34 @@
+name: build-tipa
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install XcodeGen and ldid
+        run: brew install xcodegen ldid
+      - name: Generate project
+        run: xcodegen generate
+      - name: Build unsigned app
+        run: |
+          xcodebuild -project ActionHub.xcodeproj -scheme ActionHub \
+            -configuration Release -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+      - name: Sign with entitlements and package .tipa
+        run: |
+          APP=$(find build -name "ActionHub.app" -type d | head -1)
+          echo "app: $APP"
+          ldid -Sentitlements.plist "$APP/ActionHub"
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -r ActionHub.tipa Payload
+          ls -la ActionHub.tipa
+          shasum -a 256 ActionHub.tipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ActionHub-tipa
+          path: ActionHub.tipa
