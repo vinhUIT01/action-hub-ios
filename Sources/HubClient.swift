@@ -65,7 +65,7 @@ final class HubClient: NSObject, ObservableObject {
 
     private func connect() {
         let base = hubURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !base.isEmpty, let token = Keychain.load(), !token.isEmpty,
+        guard !base.isEmpty, let rawToken = Keychain.load(), !rawToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               var comps = URLComponents(string: base) else {
             setStatus("Thiếu hub URL hoặc APP_TOKEN")
             return
@@ -74,7 +74,7 @@ final class HubClient: NSObject, ObservableObject {
         comps.path = "/ws"
         guard let url = comps.url else { setStatus("Hub URL không hợp lệ"); return }
         var req = URLRequest(url: url)
-        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        req.setValue("Bearer \(rawToken.trimmingCharacters(in: .whitespacesAndNewlines))", forHTTPHeaderField: "Authorization")
         let t = session.webSocketTask(with: req)
         task = t
         t.resume()
