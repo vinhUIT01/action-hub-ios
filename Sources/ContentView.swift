@@ -32,10 +32,10 @@ struct ContentView: View {
                     SecureField(saved ? "Đã lưu APP_TOKEN — để trống nếu không đổi"
                                       : "APP_TOKEN (64 ký tự A-Z a-z 0-9 - _)", text: $token)
                     Button("Lưu cấu hình") {
-                        hub.hubURL = hubURL.trimmingCharacters(in: .whitespaces)
+                        hub.hubURL = hubURL.trimmingCharacters(in: .whitespacesAndNewlines)
                         hub.deviceName = deviceName
                         if !token.isEmpty {
-                            Keychain.save(token.trimmingCharacters(in: .whitespaces))
+                            Keychain.save(token.trimmingCharacters(in: .whitespacesAndNewlines))
                             token = ""
                             saved = true
                         }

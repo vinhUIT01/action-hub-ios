@@ -64,7 +64,7 @@ final class HubClient: NSObject, ObservableObject {
     }
 
     private func connect() {
-        let base = hubURL.trimmingCharacters(in: .whitespaces)
+        let base = hubURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !base.isEmpty, let token = Keychain.load(), !token.isEmpty,
               var comps = URLComponents(string: base) else {
             setStatus("Thiếu hub URL hoặc APP_TOKEN")
@@ -146,7 +146,7 @@ final class HubClient: NSObject, ObservableObject {
     }
 
     private func scheduleReconnect() {
-        DispatchQueue.main.async { self.connected = false; self.status = "Mất kết nối, đang nối lại…" }
+        DispatchQueue.main.async { self.connected = false; if !self.status.hasPrefix("Lỗi") { self.status = "Mất kết nối, đang nối lại…" } }
         pingTimer?.invalidate()
         let delay = backoff + Double.random(in: 0...1)
         backoff = min(backoff * 2, 60)
