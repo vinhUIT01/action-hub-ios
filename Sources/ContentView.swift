@@ -189,6 +189,7 @@ private struct SettingsView: View {
     @State private var deviceName = HubClient.shared.deviceName
     @State private var token = ""
     @State private var error = ""
+    @State private var confirmReuse = false
     private let saved = Keychain.hasToken
 
     var body: some View {
@@ -201,7 +202,13 @@ private struct SettingsView: View {
                     SecureField(saved ? "Đã lưu APP_TOKEN · Để trống để giữ" : "APP_TOKEN", text: $token)
                         .autocapitalization(.none).disableAutocorrection(true)
                     if !error.isEmpty { Text(error).font(.footnote).foregroundColor(.red) }
-                    Button("Lưu và kết nối", action: save)
+                    Button("Lưu và kết nối") { save() }
+                        .alert("Dùng lại token đã lưu?", isPresented: $confirmReuse) {
+                            Button("Hủy", role: .cancel) {}
+                            Button("Dùng lại") { save(confirmed: true) }
+                        } message: {
+                            Text("Hub mới sẽ nhận token hiện tại khi kết nối. Chỉ tiếp tục nếu bạn tin cậy địa chỉ này.")
+                        }
                 }
                 Section(header: Text("Mức thông báo"), footer: Text("Thay đổi mức có hiệu lực ngay. Chế độ tắt vẫn lưu lịch sử trên máy.")) {
                     ForEach(["approval", "manual", "decision", "info", "test"], id: \.self) { kind in
@@ -219,11 +226,16 @@ private struct SettingsView: View {
         }.navigationViewStyle(.stack)
     }
 
-    private func save() {
+    private func save(confirmed: Bool = false) {
         let url = hubURL.trimmingCharacters(in: .whitespacesAndNewlines)
         let secret = token.trimmingCharacters(in: .whitespacesAndNewlines)
         guard ConfigStore.socketURL(url) != nil else {
             error = "Dùng địa chỉ HTTPS không kèm thông tin đăng nhập, truy vấn hoặc dấu #."
+            return
+        }
+        if !confirmed && secret.isEmpty && Keychain.hasToken &&
+            ConfigStore.socketURL(url) != ConfigStore.socketURL(hub.hubURL) {
+            confirmReuse = true
             return
         }
         guard secret.isEmpty ? Keychain.hasToken : Keychain.save(secret) else {
