@@ -1,0 +1,81 @@
+name: iOS inbox
+on:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: ios-inbox-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  verify:
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Test ordering, upgrades and connection state
+        run: swift test
+      - name: Generate Xcode project
+        run: |
+          # Same pinned release as the main build, scoped to the job.
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/xcodegen.zip" \
+            https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
+          "$RUNNER_TEMP/xcodegen/bin/xcodegen" generate
+      - name: Build iOS release without signing
+        run: |
+          xcodebuild -project ActionHub.xcodeproj -scheme ActionHub -configuration Release \
+            -sdk iphoneos -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+      - name: Verify release launch screen, identity and background modes
+        run: |
+          python3 - <<'PY'
+          import plistlib
+
+          with open("build/Build/Products/Release-iphoneos/ActionHub.app/Info.plist", "rb") as stream:
+              info = plistlib.load(stream)
+          assert isinstance(info.get("UILaunchScreen"), dict), "Missing UILaunchScreen dictionary"
+          assert "UILaunchStoryboardName" not in info, "Unexpected launch storyboard"
+          assert info["CFBundleIdentifier"] == "app.actionhub.ios", "Unexpected bundle ID"
+          assert set(info["UIBackgroundModes"]) == {"audio", "fetch", "remote-notification"}, "Unexpected background modes"
+          PY
+      - name: Build and capture synthetic simulator states
+        run: |
+          set -euo pipefail
+          xcrun swiftc .github/scripts/verify-preview.swift -o "$RUNNER_TEMP/verify-preview"
+          device=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          phones = [d for runtime, devices in json.load(sys.stdin)["devices"].items()
+                    if ".iOS-" in runtime for d in devices if d["name"].startswith("iPhone")]
+          print(max(phones, key=lambda d: "Pro Max" in d["name"])["udid"])')
+          trap 'xcrun simctl shutdown "$device" || true' EXIT
+          xcrun simctl boot "$device" || xcrun simctl bootstatus "$device" -b
+          xcodebuild -project ActionHub.xcodeproj -scheme ActionHub -configuration Debug \
+            -destination "id=$device" -derivedDataPath build \
+            SWIFT_ACTIVE_COMPILATION_CONDITIONS=DEBUG CODE_SIGNING_ALLOWED=YES build
+          xcrun simctl bootstatus "$device" -b
+          xcrun simctl install "$device" build/Build/Products/Debug-iphonesimulator/ActionHub.app
+          mkdir screenshots
+          for mode in online retry; do
+            SIMCTL_CHILD_HUB_PREVIEW="$mode" xcrun simctl launch "$device" app.actionhub.ios
+            for attempt in {1..10}; do
+              frame="$RUNNER_TEMP/$mode-$attempt.png"
+              sleep 4
+              xcrun simctl io "$device" screenshot "$frame" || continue
+              if "$RUNNER_TEMP/verify-preview" "$mode" "$frame"; then
+                mv "$frame" "screenshots/$mode.png"
+                break
+              fi
+            done
+            xcrun simctl terminate "$device" app.actionhub.ios
+            if [[ ! -s "screenshots/$mode.png" ]]; then
+              echo "::error::The $mode preview did not appear after 10 attempts"
+              exit 1
+            fi
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios-inbox-simulator
+          path: screenshots/
+          if-no-files-found: error

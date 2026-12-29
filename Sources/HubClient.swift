@@ -12,15 +12,17 @@ import UserNotifications
 final class HubClient: NSObject, ObservableObject {
     static let shared = HubClient()
 
-    @Published var connected = false
-    @Published var status = "Chưa kết nối"
-    @Published var lastAlert = ""
+    @Published private(set) var connection = Connection()
+    @Published var inbox = Inbox()
+    @Published private(set) var hint = ""
 
     private var task: URLSessionWebSocketTask?
     private var session: URLSession!
     private var pingTimer: Timer?
-    private var backoff: TimeInterval = 1
+    private var retryTimer: Timer?
+    private var deadline: Timer?
     private var started = false
+    var allowsSettings: Bool { session != nil }
 
     private var defaults: UserDefaults { .standard }
     var hubURL: String {
@@ -37,19 +39,18 @@ final class HubClient: NSObject, ObservableObject {
         defaults.set(id, forKey: "device_id")
         return id
     }
-    private var lastTs: Double {
-        get { defaults.double(forKey: "last_ts") }
-        set { defaults.set(newValue, forKey: "last_ts") }
-    }
-    private var seen: [String] {
-        get { defaults.stringArray(forKey: "seen_ids") ?? [] }
-        set { defaults.set(Array(newValue.suffix(200)), forKey: "seen_ids") }
-    }
 
     override init() {
-        ConfigStore.restoreIfNeeded()
         super.init()
-        session = URLSession(configuration: .default, delegate: self, delegateQueue: nil)
+        #if DEBUG && targetEnvironment(simulator)
+        if let mode = ProcessInfo.processInfo.environment["HUB_PREVIEW"] {
+            preview(mode)
+            return
+        }
+        #endif
+        ConfigStore.restoreIfNeeded(tokenState: Keychain.read()) { Keychain.save($0, insertOnly: true) }
+        connection.lastConnected = defaults.object(forKey: "last_connected") as? Date
+        session = URLSession(configuration: .default, delegate: self, delegateQueue: .main)
     }
 
     func start() {
@@ -58,113 +59,170 @@ final class HubClient: NSObject, ObservableObject {
         connect()
     }
 
-    func restart() {
-        ConfigStore.backup(hubURL: hubURL, deviceName: deviceName, token: Keychain.load())
-        task?.cancel(with: .goingAway, reason: nil)
-        backoff = 1
+    func restart() -> Bool {
+        let backedUp = ConfigStore.backup(hubURL: hubURL, deviceName: deviceName, token: Keychain.load())
+        stop()
+        connection = Connection(lastConnected: connection.lastConnected)
         connect()
+        return backedUp
     }
 
-    private func connect() {
+    func test() {
+        let alert = HubAlert(id: "local-" + UUID().uuidString, kind: "test", date: Date())
+        inbox.insert(alert)
+        Notify.post(kind: alert.kind, message: "Thông báo thử trên thiết bị này", id: alert.id)
+    }
+
+    private func connect(retry: Bool = false) {
         let base = hubURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !base.isEmpty, let rawToken = Keychain.load(), !rawToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              var comps = URLComponents(string: base) else {
-            setStatus("Thiếu hub URL hoặc APP_TOKEN")
+        guard !base.isEmpty, let rawToken = Keychain.load(), !rawToken.isEmpty else {
+            hint = "Mở cài đặt để nhập địa chỉ Hub và APP_TOKEN."
             return
         }
-        comps.scheme = (comps.scheme == "http") ? "ws" : "wss"
-        comps.path = "/ws"
-        guard let url = comps.url else { setStatus("Hub URL không hợp lệ"); return }
+        guard let url = ConfigStore.socketURL(base) else {
+            hint = "Kiểm tra địa chỉ HTTPS của Hub trong cài đặt."
+            return
+        }
+        hint = ""
+        connection.begin(retry: retry)
         var req = URLRequest(url: url)
         req.setValue("Bearer \(rawToken.trimmingCharacters(in: .whitespacesAndNewlines))", forHTTPHeaderField: "Authorization")
         let t = session.webSocketTask(with: req)
         task = t
         t.resume()
         receiveLoop(t)
-        sendJSON(["type": "hello", "device": deviceName, "deviceId": deviceId, "since": lastTs])
-        startPing(t)
+        sendJSON(["type": "hello", "device": deviceName, "deviceId": deviceId, "since": inbox.since], on: t)
+        expectResponse(t)
+    }
+
+    private func expectResponse(_ t: URLSessionWebSocketTask) {
+        deadline?.invalidate()
+        deadline = Timer.scheduledTimer(withTimeInterval: 20, repeats: false) { [weak self] _ in
+            self?.failed(t)
+        }
     }
 
     private func startPing(_ t: URLSessionWebSocketTask) {
         pingTimer?.invalidate()
         pingTimer = Timer.scheduledTimer(withTimeInterval: 50, repeats: true) { [weak self] _ in
-            t.send(.string("__ping")) { err in
-                if err != nil { self?.scheduleReconnect() }
-            }
+            guard let self, self.task === t else { return }
+            self.expectResponse(t)
+            self.send("__ping", on: t)
         }
     }
 
     private func receiveLoop(_ t: URLSessionWebSocketTask) {
         t.receive { [weak self] result in
-            guard let self else { return }
-            switch result {
-            case .failure(let e):
-                DispatchQueue.main.async { self.status = "Lỗi: \(e.localizedDescription)" }
-                self.scheduleReconnect()
-            case .success(let msg):
-                if case .string(let text) = msg { self.handle(text) }
-                if self.task === t { self.receiveLoop(t) }
+            DispatchQueue.main.async {
+                guard let self, self.task === t else { return }
+                switch result {
+                case .failure: self.failed(t)
+                case .success(let msg):
+                    if case .string(let text) = msg { self.handle(text, on: t) }
+                    self.receiveLoop(t)
+                }
             }
         }
     }
 
-    private func handle(_ text: String) {
-        if text == "__pong" { return }
+    private func handle(_ text: String, on t: URLSessionWebSocketTask) {
+        if text == "__pong" {
+            if connection.phase == .online { deadline?.invalidate() }
+            return
+        }
         guard let data = text.data(using: .utf8),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let type = obj["type"] as? String else { return }
         switch type {
         case "hello-ok":
-            backoff = 1
-            DispatchQueue.main.async { self.connected = true; self.status = "Đã kết nối hub" }
+            deadline?.invalidate()
+            connection.opened()
+            defaults.set(connection.lastConnected, forKey: "last_connected")
+            startPing(t)
         case "alert":
-            handleAlert(obj)
-        default:
-            break
+            guard let id = obj["id"] as? String, !id.isEmpty else { return }
+            let alert = inbox.receive(obj)
+            if let alert { Notify.post(kind: alert.kind, message: HubAlert.notificationBody(obj), id: id) }
+            connection.sent(id: id)
+            sendJSON(["type": "ack", "id": id, "device": deviceName,
+                      "shownAt": Date().timeIntervalSince1970 * 1000,
+                      "duplicate": alert == nil], on: t)
+        case "ack-ok", "ack-error":
+            if let id = obj["id"] as? String { connection.reply(id: id, ok: type == "ack-ok") }
+        default: break
         }
     }
 
-    private func handleAlert(_ obj: [String: Any]) {
-        guard let id = obj["id"] as? String else { return }
-        let kind = obj["kind"] as? String ?? "info"
-        let message = obj["message"] as? String ?? ""
-        let ts = (obj["ts"] as? NSNumber)?.doubleValue ?? 0
-        if ts > lastTs { lastTs = ts }
-        let duplicate = seen.contains(id)
-        if !duplicate {
-            seen.append(id)
-            Notify.post(kind: kind, message: message, id: id)
-            DispatchQueue.main.async { self.lastAlert = "[\(kind)] \(message)" }
-        }
-        sendJSON(["type": "ack", "id": id, "device": deviceName,
-                  "shownAt": Date().timeIntervalSince1970 * 1000,
-                  "duplicate": duplicate])
-    }
-
-    private func sendJSON(_ obj: [String: Any]) {
+    private func sendJSON(_ obj: [String: Any], on t: URLSessionWebSocketTask) {
         guard let data = try? JSONSerialization.data(withJSONObject: obj),
               let text = String(data: data, encoding: .utf8) else { return }
-        task?.send(.string(text)) { _ in }
+        send(text, on: t)
     }
 
-    private func scheduleReconnect() {
-        DispatchQueue.main.async { self.connected = false; if !self.status.hasPrefix("Lỗi") { self.status = "Mất kết nối, đang nối lại…" } }
-        pingTimer?.invalidate()
-        let delay = backoff + Double.random(in: 0...1)
-        backoff = min(backoff * 2, 60)
-        DispatchQueue.global().asyncAfter(deadline: .now() + delay) { [weak self] in
-            self?.connect()
+    private func send(_ text: String, on t: URLSessionWebSocketTask) {
+        t.send(.string(text)) { [weak self] error in
+            if error != nil { DispatchQueue.main.async { self?.failed(t) } }
         }
     }
 
-    private func setStatus(_ s: String) {
-        DispatchQueue.main.async { self.status = s; self.connected = false }
+    private func stop() {
+        pingTimer?.invalidate()
+        retryTimer?.invalidate()
+        deadline?.invalidate()
+        let old = task
+        task = nil
+        old?.cancel(with: .goingAway, reason: nil)
+        connection.disconnect()
+    }
+
+    // All state transitions run on main. Only the active socket can queue one retry.
+    private func failed(_ t: URLSessionWebSocketTask) {
+        guard task === t else { return }
+        stop()
+        let delay = connection.wait()
+        retryTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
+            self?.connect(retry: true)
+        }
     }
 }
 
 extension HubClient: URLSessionWebSocketDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        // Never forward the authenticated handshake to another destination.
+        completionHandler(nil)
+    }
+
     func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask,
                     didCloseWith closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?) {
-        scheduleReconnect()
+        failed(webSocketTask)
     }
 }
+
+#if DEBUG && targetEnvironment(simulator)
+private extension HubClient {
+    func preview(_ mode: String) {
+        let name = "preview-" + UUID().uuidString
+        inbox = Inbox(defaults: UserDefaults(suiteName: name)!)
+        let now = Date()
+        let samples: [(String, String, TimeInterval)] = [
+            ("manual", "Kiểm tra kết quả trên thiết bị", 185),
+            ("approval", "Duyệt bản cập nhật ứng dụng", 45),
+            ("decision", "Chọn phiên bản để kiểm thử", 650),
+            ("info", "Đã hoàn tất đồng bộ", 86400),
+            ("test", "Thử thông báo", 88000)
+        ]
+        for (kind, message, age) in samples {
+            _ = inbox.receive(["id": kind, "kind": kind, "body": message,
+                               "ts": (now.addingTimeInterval(-age).timeIntervalSince1970 * 1000).rounded()])
+        }
+        inbox.markRead("info")
+        inbox.markRead("test")
+        connection.begin(retry: true)
+        connection.opened(now: now.addingTimeInterval(-1200))
+        connection.ackMilliseconds = 82
+        if mode == "retry" { _ = connection.wait(now: now.addingTimeInterval(25), jitter: 0) }
+    }
+}
+#endif

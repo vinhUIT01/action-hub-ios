@@ -9,10 +9,9 @@ targets:
     platform: iOS
     sources:
       - Sources
-    info:
-      path: Info.plist
     settings:
       base:
+        INFOPLIST_FILE: Info.plist
         PRODUCT_BUNDLE_IDENTIFIER: app.actionhub.ios
         TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_VERSION: "5.0"
