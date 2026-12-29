@@ -92,6 +92,7 @@ struct ContentView: View {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button { settings = true } label: { Image(systemName: "gearshape") }
                         .accessibilityLabel("Cài đặt")
+                        .disabled(!hub.allowsSettings)
                 }
             }
             .sheet(isPresented: $settings) { SettingsView() }
@@ -233,12 +234,16 @@ private struct SettingsView: View {
             error = "Dùng địa chỉ HTTPS không kèm thông tin đăng nhập, truy vấn hoặc dấu #."
             return
         }
-        if !confirmed && secret.isEmpty && Keychain.hasToken &&
-            ConfigStore.socketURL(url) != ConfigStore.socketURL(hub.hubURL) {
-            confirmReuse = true
-            return
-        }
-        guard secret.isEmpty ? Keychain.hasToken : Keychain.save(secret) else {
+        if secret.isEmpty {
+            guard Keychain.hasToken else {
+                error = "Kiểm tra APP_TOKEN và quyền truy cập Keychain."
+                return
+            }
+            if !confirmed && ConfigStore.socketURL(url) != ConfigStore.socketURL(hub.hubURL) {
+                confirmReuse = true
+                return
+            }
+        } else if !Keychain.save(secret) {
             error = "Kiểm tra APP_TOKEN và quyền lưu vào Keychain."
             return
         }

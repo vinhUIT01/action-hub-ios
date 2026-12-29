@@ -22,6 +22,7 @@ final class HubClient: NSObject, ObservableObject {
     private var retryTimer: Timer?
     private var deadline: Timer?
     private var started = false
+    var allowsSettings: Bool { session != nil }
 
     private var defaults: UserDefaults { .standard }
     var hubURL: String {
@@ -47,7 +48,7 @@ final class HubClient: NSObject, ObservableObject {
             return
         }
         #endif
-        ConfigStore.restoreIfNeeded(hasToken: Keychain.hasToken) { Keychain.save($0) }
+        ConfigStore.restoreIfNeeded(tokenState: Keychain.read()) { Keychain.save($0, insertOnly: true) }
         connection.lastConnected = defaults.object(forKey: "last_connected") as? Date
         session = URLSession(configuration: .default, delegate: self, delegateQueue: .main)
     }

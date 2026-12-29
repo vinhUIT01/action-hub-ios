@@ -65,7 +65,7 @@ final class HubCoreTests: XCTestCase {
         XCTAssertFalse(ConfigStore.backup(hubURL: "http://example.invalid", deviceName: "", token: fixture, destination: file))
         XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: file)), backup)
         XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: file)[.posixPermissions] as? Int, 0o600)
-        ConfigStore.restoreIfNeeded(destination: file, defaults: defaults, hasToken: true) { _ in XCTFail() }
+        ConfigStore.restoreIfNeeded(destination: file, defaults: defaults, tokenState: .present(fixture)) { _ in XCTFail(); return false }
         var inbox = Inbox(defaults: defaults)
         XCTAssertNil(inbox.receive(["id": "legacy", "ts": 1.0]))
         XCTAssertEqual(inbox.since, 1700000000000)
@@ -76,10 +76,56 @@ final class HubCoreTests: XCTestCase {
         XCTAssertEqual(defaults.string(forKey: "device_id"), "device")
         defaults.removePersistentDomain(forName: suite)
         var restored: String?
-        ConfigStore.restoreIfNeeded(destination: file, defaults: defaults, hasToken: false) { restored = $0 }
+        ConfigStore.restoreIfNeeded(destination: file, defaults: defaults, tokenState: .missing) { restored = $0; return true }
         XCTAssertEqual(restored, fixture)
         XCTAssertEqual(defaults.string(forKey: "hub_url"), "https://example.invalid")
         XCTAssertEqual(defaults.string(forKey: "device_name"), "tablet")
+    }
+
+    func testPartialRestoreRequiresMatchingSurvivors() {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("config.json").path
+        let fixture = UUID().uuidString
+        let base = "https://a.invalid"
+        XCTAssertTrue(ConfigStore.backup(hubURL: base, deviceName: "old", token: fixture, destination: file))
+
+        func noInsert(_ state: ConfigStore.TokenState) {
+            ConfigStore.restoreIfNeeded(destination: file, defaults: defaults, tokenState: state) { _ in
+                XCTFail("Unexpected Keychain write")
+                return false
+            }
+        }
+
+        noInsert(.present(UUID().uuidString))
+        noInsert(.unavailable)
+        ConfigStore.restoreIfNeeded(destination: file, defaults: defaults, tokenState: .missing) { _ in false }
+        XCTAssertNil(defaults.string(forKey: "hub_url"))
+        XCTAssertNil(defaults.string(forKey: "device_name"))
+
+        for other in ["https://b.invalid", "https://a.invalid:8443", "http://a.invalid"] {
+            defaults.set(other, forKey: "hub_url")
+            noInsert(.missing)
+            noInsert(.present(UUID().uuidString))
+            XCTAssertEqual(defaults.string(forKey: "hub_url"), other)
+            XCTAssertNil(defaults.string(forKey: "device_name"))
+        }
+
+        defaults.set(base + "/", forKey: "hub_url")
+        noInsert(.unavailable)
+        XCTAssertNil(defaults.string(forKey: "device_name"))
+        var restored: String?
+        ConfigStore.restoreIfNeeded(destination: file, defaults: defaults, tokenState: .missing) {
+            restored = $0
+            return true
+        }
+        XCTAssertEqual(restored, fixture)
+        XCTAssertEqual(defaults.string(forKey: "hub_url"), base + "/")
+        XCTAssertEqual(defaults.string(forKey: "device_name"), "old")
+
+        defaults.removePersistentDomain(forName: suite)
+        noInsert(.present(fixture))
+        XCTAssertEqual(defaults.string(forKey: "hub_url"), base)
     }
 
     func testRetryAndMatchedACK() {

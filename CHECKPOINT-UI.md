@@ -29,3 +29,11 @@ file and atomic rename. History stores bell metadata only. Valid legacy
 milliseconds since 2000 through receipt plus five minutes advance replay.
 Overlapping ACKs with the same ID are excluded from RTT until all ambiguous
 replies drain. Disconnect clears pending measurements and the displayed RTT.
+
+## Partial recovery
+
+Seven Swift tests pass locally. Restoring a missing token requires a matching
+saved socket endpoint. Restoring an absent URL requires a matching surviving
+token or successful insertion of the backup token. Unavailable Keychain access
+and mismatches leave settings untouched. Screenshot mode disables settings
+because the preview has no network session.

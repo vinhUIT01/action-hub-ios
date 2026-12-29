@@ -41,19 +41,33 @@ enum ConfigStore {
         }
     }
 
+    enum TokenState {
+        case present(String)
+        case missing
+        case unavailable
+    }
+
     static func restoreIfNeeded(destination: String = path, defaults d: UserDefaults = .standard,
-                                hasToken: Bool, save: (String) -> Void) {
+                                tokenState: TokenState, insert: (String) -> Bool) {
+        let currentURL = d.string(forKey: "hub_url") ?? ""
         guard let data = try? Data(contentsOf: URL(fileURLWithPath: destination)),
-              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: String]
-        else { return }
-        if (d.string(forKey: "hub_url") ?? "").isEmpty, let v = obj["hubURL"] {
-            d.set(v, forKey: "hub_url")
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: String],
+              let base = obj["hubURL"], let endpoint = socketURL(base),
+              let backupToken = obj["token"], !backupToken.isEmpty,
+              currentURL.isEmpty || socketURL(currentURL) == endpoint else { return }
+
+        // A failed backup can leave a stale pair on disk. Validate every surviving
+        // half before filling gaps, and never treat a locked Keychain as empty.
+        switch tokenState {
+        case .unavailable: return
+        case .present(let token):
+            guard token == backupToken else { return }
+        case .missing:
+            guard insert(backupToken) else { return }
         }
-        if (d.string(forKey: "device_name") ?? "").isEmpty, let v = obj["deviceName"] {
-            d.set(v, forKey: "device_name")
-        }
-        if !hasToken, let t = obj["token"], !t.isEmpty {
-            save(t)
+        if currentURL.isEmpty { d.set(base, forKey: "hub_url") }
+        if (d.string(forKey: "device_name") ?? "").isEmpty, let name = obj["deviceName"] {
+            d.set(name, forKey: "device_name")
         }
     }
 }
