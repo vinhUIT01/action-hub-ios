@@ -43,6 +43,7 @@ jobs:
       - name: Build and capture synthetic simulator states
         run: |
           set -euo pipefail
+          xcrun swiftc .github/scripts/verify-preview.swift -o "$RUNNER_TEMP/verify-preview"
           device=$(xcrun simctl list devices available -j | python3 -c '
           import json, sys
           phones = [d for runtime, devices in json.load(sys.stdin)["devices"].items()
@@ -58,9 +59,20 @@ jobs:
           mkdir screenshots
           for mode in online retry; do
             SIMCTL_CHILD_HUB_PREVIEW="$mode" xcrun simctl launch "$device" app.actionhub.ios
-            sleep 6
-            xcrun simctl io "$device" screenshot "screenshots/$mode.png"
+            for attempt in {1..10}; do
+              frame="$RUNNER_TEMP/$mode-$attempt.png"
+              sleep 4
+              xcrun simctl io "$device" screenshot "$frame" || continue
+              if "$RUNNER_TEMP/verify-preview" "$mode" "$frame"; then
+                mv "$frame" "screenshots/$mode.png"
+                break
+              fi
+            done
             xcrun simctl terminate "$device" app.actionhub.ios
+            if [[ ! -s "screenshots/$mode.png" ]]; then
+              echo "::error::The $mode preview did not appear after 10 attempts"
+              exit 1
+            fi
           done
       - uses: actions/upload-artifact@v4
         with:

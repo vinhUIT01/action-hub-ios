@@ -45,5 +45,10 @@ below both inbox states. The plist named an empty launch storyboard and
 XcodeGen could regenerate the file. The target now uses the checked-in plist
 directly with an iOS 15-compatible `UILaunchScreen` dictionary and an explicit
 executable name. The PR job checks the built Release plist for the launch
-declaration, bundle ID and background modes. Confirm full-height rendering in
-both screenshots from the next run.
+declaration, bundle ID and background modes.
+
+Run `52592810553` confirmed full-height rendering online, but the fixed wait
+captured the white launch screen during retry. The PR job now samples up to
+ten frames per state at four-second intervals. It saves a frame only when
+the navy card and the expected mint or orange indicator appear in the
+full-height layout. The job fails if either state never appears.
