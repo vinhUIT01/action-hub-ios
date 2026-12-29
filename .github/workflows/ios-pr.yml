@@ -9,7 +9,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   verify:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
@@ -19,8 +19,11 @@ jobs:
         run: swift test
       - name: Generate Xcode project
         run: |
-          command -v xcodegen || brew install xcodegen
-          xcodegen generate
+          # Same pinned release as the main build, scoped to the job.
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/xcodegen.zip" \
+            https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
+          "$RUNNER_TEMP/xcodegen/bin/xcodegen" generate
       - name: Build iOS release without signing
         run: |
           xcodebuild -project ActionHub.xcodeproj -scheme ActionHub -configuration Release \
