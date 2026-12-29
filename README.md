@@ -16,3 +16,13 @@ iOS 15 Safari has no Web Push, so this app is the iPhone channel.
 - Build: GitHub Actions `build-tipa` (macOS, XcodeGen, unsigned build,
   ldid with entitlements) produces `ActionHub.tipa` for TrollStore.
   No secrets in repo; hub URL/token are runtime config only.
+
+## Inbox and verification
+
+Tap an alert to mark it read or choose **Đọc tất cả**. The gear opens connection
+settings, per-kind levels, and a local test. Leave the token field empty to
+keep the existing Keychain entry. The last 200 alerts stay in app storage,
+separate from the external TrollStore configuration backup.
+
+Run `swift test` for portable model and upgrade tests. See
+[the UI checkpoint](CHECKPOINT-UI.md) for simulator checks.
