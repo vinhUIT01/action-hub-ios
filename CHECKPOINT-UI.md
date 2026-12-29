@@ -37,3 +37,13 @@ saved socket endpoint. Restoring an absent URL requires a matching surviving
 token or successful insertion of the backup token. Unavailable Keychain access
 and mismatches leave settings untouched. Screenshot mode disables settings
 because the preview has no network session.
+
+## Launch screen
+
+Simulator screenshots from PR run `52590748211` showed black bars above and
+below both inbox states. The plist named an empty launch storyboard and
+XcodeGen could regenerate the file. The target now uses the checked-in plist
+directly with an iOS 15-compatible `UILaunchScreen` dictionary and an explicit
+executable name. The PR job checks the built Release plist for the launch
+declaration, bundle ID and background modes. Confirm full-height rendering in
+both screenshots from the next run.

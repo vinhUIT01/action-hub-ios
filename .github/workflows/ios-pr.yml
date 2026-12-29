@@ -28,6 +28,18 @@ jobs:
         run: |
           xcodebuild -project ActionHub.xcodeproj -scheme ActionHub -configuration Release \
             -sdk iphoneos -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+      - name: Verify release launch screen, identity and background modes
+        run: |
+          python3 - <<'PY'
+          import plistlib
+
+          with open("build/Build/Products/Release-iphoneos/ActionHub.app/Info.plist", "rb") as stream:
+              info = plistlib.load(stream)
+          assert isinstance(info.get("UILaunchScreen"), dict), "Missing UILaunchScreen dictionary"
+          assert "UILaunchStoryboardName" not in info, "Unexpected launch storyboard"
+          assert info["CFBundleIdentifier"] == "app.actionhub.ios", "Unexpected bundle ID"
+          assert set(info["UIBackgroundModes"]) == {"audio", "fetch", "remote-notification"}, "Unexpected background modes"
+          PY
       - name: Build and capture synthetic simulator states
         run: |
           set -euo pipefail
@@ -36,6 +48,7 @@ jobs:
           phones = [d for runtime, devices in json.load(sys.stdin)["devices"].items()
                     if ".iOS-" in runtime for d in devices if d["name"].startswith("iPhone")]
           print(max(phones, key=lambda d: "Pro Max" in d["name"])["udid"])')
+          trap 'xcrun simctl shutdown "$device" || true' EXIT
           xcrun simctl boot "$device" || xcrun simctl bootstatus "$device" -b
           xcodebuild -project ActionHub.xcodeproj -scheme ActionHub -configuration Debug \
             -destination "id=$device" -derivedDataPath build \
