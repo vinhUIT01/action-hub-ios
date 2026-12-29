@@ -19,3 +19,13 @@ and Debug on macOS and captures simulated online and retry states with sample
 alerts. Inspect the `ios-inbox-simulator` artifact before merging. Real iPhone
 delivery, background audio and TrollStore reinstall remain device checks.
 The main-only release workflow is unchanged.
+
+## Security and timing review
+
+Six Swift tests pass locally. Reconnect and settings use the same HTTPS-only
+validation. Redirects are refused. Backup replacement uses a private staged
+file and atomic rename. History stores bell metadata only. Valid legacy
+`last_ts` initializes the latest remote event on upgrade. Only integral epoch
+milliseconds since 2000 through receipt plus five minutes advance replay.
+Overlapping ACKs with the same ID are excluded from RTT until all ambiguous
+replies drain. Disconnect clears pending measurements and the displayed RTT.

@@ -7,14 +7,38 @@ enum ConfigStore {
     static let dir = "/var/mobile/Library/ActionHub"
     static var path: String { dir + "/config.json" }
 
-    static func backup(hubURL: String, deviceName: String, token: String?, destination: String = path) {
-        var obj: [String: String] = ["hubURL": hubURL, "deviceName": deviceName]
-        guard let token, !token.isEmpty else { return }
-        obj["token"] = token
-        guard let data = try? JSONSerialization.data(withJSONObject: obj) else { return }
-        try? FileManager.default.createDirectory(atPath: (destination as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
-        try? data.write(to: URL(fileURLWithPath: destination), options: .atomic)
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: destination)
+    static func socketURL(_ base: String) -> URL? {
+        guard var parts = URLComponents(string: base),
+              parts.scheme?.lowercased() == "https", parts.host?.isEmpty == false,
+              parts.user == nil, parts.password == nil, parts.query == nil, parts.fragment == nil,
+              (1...65535).contains(parts.port ?? 443) else { return nil }
+        parts.scheme = "wss"
+        parts.path = "/ws"
+        return parts.url
+    }
+
+    @discardableResult
+    static func backup(hubURL: String, deviceName: String, token: String?, destination: String = path) -> Bool {
+        guard socketURL(hubURL) != nil, let token, !token.isEmpty else { return false }
+        let obj = ["hubURL": hubURL, "deviceName": deviceName, "token": token]
+        let folder = URL(fileURLWithPath: destination).deletingLastPathComponent()
+        let temporary = folder.appendingPathComponent(UUID().uuidString)
+        let manager = FileManager.default
+        do {
+            let data = try JSONSerialization.data(withJSONObject: obj)
+            try manager.createDirectory(at: folder, withIntermediateDirectories: true)
+            // Stage privately in the same directory. Never truncate an existing backup on failure.
+            guard manager.createFile(atPath: temporary.path, contents: nil,
+                                     attributes: [.posixPermissions: 0o600]) else { return false }
+            defer { try? manager.removeItem(at: temporary) }
+            let file = try FileHandle(forWritingTo: temporary)
+            try file.write(contentsOf: data)
+            try file.synchronize()
+            try file.close()
+            return rename(temporary.path, destination) == 0
+        } catch {
+            return false
+        }
     }
 
     static func restoreIfNeeded(destination: String = path, defaults d: UserDefaults = .standard,

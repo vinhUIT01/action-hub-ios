@@ -169,7 +169,7 @@ private struct AlertCard: View {
                 Text(Stamp.time.string(from: row.date)).font(.subheadline.monospacedDigit())
                 if !row.isRead { Circle().fill(accent).frame(width: 8, height: 8) }
             }
-            Text(row.message.isEmpty ? style.name : row.message)
+            Text(row.title)
                 .fontWeight(row.isRead ? .regular : .semibold)
                 .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
             Text(Stamp.relative.localizedString(for: row.date, relativeTo: now))
@@ -222,9 +222,8 @@ private struct SettingsView: View {
     private func save() {
         let url = hubURL.trimmingCharacters(in: .whitespacesAndNewlines)
         let secret = token.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let parts = URLComponents(string: url), parts.host?.isEmpty == false,
-              ["http", "https"].contains(parts.scheme?.lowercased() ?? "") else {
-            error = "Nhập địa chỉ Hub bắt đầu bằng https:// hoặc http://."
+        guard ConfigStore.socketURL(url) != nil else {
+            error = "Dùng địa chỉ HTTPS không kèm thông tin đăng nhập, truy vấn hoặc dấu #."
             return
         }
         guard secret.isEmpty ? Keychain.hasToken : Keychain.save(secret) else {
@@ -234,7 +233,10 @@ private struct SettingsView: View {
         hub.hubURL = url
         hub.deviceName = deviceName
         token = ""
-        hub.restart()
+        guard hub.restart() else {
+            error = "Đã lưu trên thiết bị nhưng chưa thể cập nhật bản sao lưu bên ngoài."
+            return
+        }
         dismiss()
     }
 }

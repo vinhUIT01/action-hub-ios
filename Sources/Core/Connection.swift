@@ -14,7 +14,12 @@ struct Connection {
     var retryAt: Date?
     var ackMilliseconds: Int?
     private var backoff: TimeInterval = 1
-    private var pending: [(id: String, start: TimeInterval)] = []
+    private struct Pending {
+        let id: String
+        var start: TimeInterval?
+        var replies = 1
+    }
+    private var pending: [Pending] = []
 
     init(lastConnected: Date? = nil) { self.lastConnected = lastConnected }
 
@@ -33,6 +38,7 @@ struct Connection {
     mutating func disconnect() {
         phase = .offline
         pending.removeAll()
+        ackMilliseconds = nil
         retryAt = nil
     }
 
@@ -45,13 +51,22 @@ struct Connection {
     }
 
     mutating func sent(id: String, uptime: TimeInterval = ProcessInfo.processInfo.systemUptime) {
-        if pending.count >= 200 { pending.removeFirst() }
-        pending.append((id, uptime))
+        guard !id.isEmpty, id.utf8.count <= 512 else { return }
+        if let index = pending.firstIndex(where: { $0.id == id }) {
+            // Two overlapping sends share an ID, so neither response has a reliable RTT.
+            pending[index].start = nil
+            pending[index].replies += 1
+            return
+        }
+        if pending.count >= 128 { pending.removeFirst() }
+        pending.append(Pending(id: id, start: uptime))
     }
 
     mutating func reply(id: String, ok: Bool, uptime: TimeInterval = ProcessInfo.processInfo.systemUptime) {
         guard let index = pending.firstIndex(where: { $0.id == id }) else { return }
-        let start = pending.remove(at: index).start
-        if ok { ackMilliseconds = Int(((uptime - start) * 1000).rounded()) }
+        let start = pending[index].start
+        pending[index].replies -= 1
+        if pending[index].replies == 0 { pending.remove(at: index) }
+        if ok, let start, uptime >= start { ackMilliseconds = Int(((uptime - start) * 1000).rounded()) }
     }
 }

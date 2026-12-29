@@ -58,18 +58,18 @@ final class HubClient: NSObject, ObservableObject {
         connect()
     }
 
-    func restart() {
-        ConfigStore.backup(hubURL: hubURL, deviceName: deviceName, token: Keychain.load())
+    func restart() -> Bool {
+        let backedUp = ConfigStore.backup(hubURL: hubURL, deviceName: deviceName, token: Keychain.load())
         stop()
         connection = Connection(lastConnected: connection.lastConnected)
         connect()
+        return backedUp
     }
 
     func test() {
-        let alert = HubAlert(id: "local-" + UUID().uuidString, kind: "test",
-                             message: "Thông báo thử trên thiết bị này", date: Date())
+        let alert = HubAlert(id: "local-" + UUID().uuidString, kind: "test", date: Date())
         inbox.insert(alert)
-        Notify.post(kind: alert.kind, message: alert.message, id: alert.id)
+        Notify.post(kind: alert.kind, message: "Thông báo thử trên thiết bị này", id: alert.id)
     }
 
     private func connect(retry: Bool = false) {
@@ -78,13 +78,10 @@ final class HubClient: NSObject, ObservableObject {
             hint = "Mở cài đặt để nhập địa chỉ Hub và APP_TOKEN."
             return
         }
-        guard var comps = URLComponents(string: base), comps.host?.isEmpty == false else {
-            hint = "Địa chỉ Hub không hợp lệ."
+        guard let url = ConfigStore.socketURL(base) else {
+            hint = "Kiểm tra địa chỉ HTTPS của Hub trong cài đặt."
             return
         }
-        comps.scheme = (comps.scheme == "http") ? "ws" : "wss"
-        comps.path = "/ws"
-        guard let url = comps.url else { hint = "Địa chỉ Hub không hợp lệ."; return }
         hint = ""
         connection.begin(retry: retry)
         var req = URLRequest(url: url)
@@ -144,7 +141,7 @@ final class HubClient: NSObject, ObservableObject {
         case "alert":
             guard let id = obj["id"] as? String, !id.isEmpty else { return }
             let alert = inbox.receive(obj)
-            if let alert { Notify.post(kind: alert.kind, message: alert.message, id: id) }
+            if let alert { Notify.post(kind: alert.kind, message: HubAlert.notificationBody(obj), id: id) }
             connection.sent(id: id)
             sendJSON(["type": "ack", "id": id, "device": deviceName,
                       "shownAt": Date().timeIntervalSince1970 * 1000,
@@ -189,6 +186,13 @@ final class HubClient: NSObject, ObservableObject {
 }
 
 extension HubClient: URLSessionWebSocketDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        // Never forward the authenticated handshake to another destination.
+        completionHandler(nil)
+    }
+
     func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask,
                     didCloseWith closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?) {
         failed(webSocketTask)
@@ -210,7 +214,7 @@ private extension HubClient {
         ]
         for (kind, message, age) in samples {
             _ = inbox.receive(["id": kind, "kind": kind, "body": message,
-                               "ts": now.addingTimeInterval(-age).timeIntervalSince1970 * 1000])
+                               "ts": (now.addingTimeInterval(-age).timeIntervalSince1970 * 1000).rounded()])
         }
         inbox.markRead("info")
         inbox.markRead("test")

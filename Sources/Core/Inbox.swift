@@ -3,23 +3,30 @@ import Foundation
 struct HubAlert: Identifiable, Codable, Equatable {
     let id: String
     let kind: String
-    let message: String
     let date: Date
     var isRead = false
 
-    init(id: String, kind: String, message: String, date: Date) {
-        self.id = id
-        self.kind = kind
-        self.message = message
-        self.date = date
+    var title: String {
+        switch kind {
+        case "approval": return "Cần bạn phê duyệt"
+        case "manual": return "Cần bạn thao tác"
+        case "decision": return "Cần bạn lựa chọn"
+        case "test": return "Thông báo thử"
+        default: return "Thông tin từ Hub"
+        }
     }
 
-    init?(frame: [String: Any], received: Date = Date()) {
-        guard let id = frame["id"] as? String, !id.isEmpty else { return nil }
-        let ts = frame["ts"] as? Double ?? 0
-        self.init(id: id, kind: frame["kind"] as? String ?? "info",
-                  message: frame["body"] as? String ?? frame["message"] as? String ?? "",
-                  date: ts > 0 ? Date(timeIntervalSince1970: ts / 1000) : received)
+    // Notification bodies go directly to the system notification, never to the inbox.
+    static func notificationBody(_ frame: [String: Any]) -> String {
+        frame["body"] as? String ?? frame["message"] as? String ?? ""
+    }
+
+    static func milliseconds(_ value: Any?, received: Date) -> Double? {
+        guard let number = value as? NSNumber else { return nil }
+        let ts = number.doubleValue
+        guard ts.rounded() == ts, ts >= 946684800000,
+              ts <= received.timeIntervalSince1970 * 1000 + 300000 else { return nil }
+        return ts
     }
 }
 
@@ -29,13 +36,19 @@ struct Inbox {
     private let defaults: UserDefaults
     private(set) var rows: [HubAlert]
     var unread: Int { rows.filter { !$0.isRead }.count }
-    var since: Double { defaults.double(forKey: "last_ts") }
+    var since: Double {
+        HubAlert.milliseconds(defaults.object(forKey: "last_ts"), received: Date()) ?? 0
+    }
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         rows = defaults.data(forKey: Self.key).flatMap {
             try? JSONDecoder().decode([HubAlert].self, from: $0)
         } ?? []
+        if defaults.data(forKey: Self.key) != nil { persist() } // Strip old message fields.
+        if defaults.object(forKey: "last_remote_alert") == nil, since > 0 {
+            defaults.set(Date(timeIntervalSince1970: since / 1000), forKey: "last_remote_alert")
+        }
     }
 
     func days(calendar: Calendar = .current) -> [Date] {
@@ -43,9 +56,13 @@ struct Inbox {
     }
 
     // Keep exact server milliseconds for replay, independent of local tests and receipt times.
-    mutating func receive(_ frame: [String: Any]) -> HubAlert? {
-        guard let alert = HubAlert(frame: frame) else { return nil }
-        if let ts = frame["ts"] as? Double, ts > since { defaults.set(ts, forKey: "last_ts") }
+    mutating func receive(_ frame: [String: Any], received: Date = Date()) -> HubAlert? {
+        guard let id = frame["id"] as? String, !id.isEmpty else { return nil }
+        let ts = HubAlert.milliseconds(frame["ts"], received: received)
+        let raw = frame["kind"] as? String ?? "info"
+        let kind = ["approval", "manual", "decision", "info", "test"].contains(raw) ? raw : "info"
+        let alert = HubAlert(id: id, kind: kind, date: ts.map { Date(timeIntervalSince1970: $0 / 1000) } ?? received)
+        if let ts, ts > since { defaults.set(ts, forKey: "last_ts") }
         var seen = defaults.stringArray(forKey: "seen_ids") ?? []
         guard !seen.contains(alert.id), !rows.contains(where: { $0.id == alert.id }) else { return nil }
         insert(alert)
